@@ -46,6 +46,7 @@ export const joinSpace = (code, password) => rpc('qc_join_space', { p_code: code
 const TABLES = {
   kids: 'qc_kids', missions: 'qc_missions', submissions: 'qc_submissions', quests: 'qc_quests',
   claims: 'qc_quest_claims', items: 'qc_shop_items', requests: 'qc_requests', ledger: 'qc_ledger', goals: 'qc_goals',
+  savings: 'qc_savings',
 };
 
 export async function loadAll(spaceId) {
@@ -135,3 +136,7 @@ export function savePush(spaceId, sub, kidId, isParent) {
   return rpc('qc_push_save', { p_space_id: spaceId, p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_kid_id: kidId, p_parent: !!isParent });
 }
 export const deletePush = (endpoint) => rpc('qc_push_delete', { p_endpoint: endpoint });
+
+// 🐷 저금통
+export const saveCoins = (kidId, amount, term) => rpc('qc_save', { p_kid_id: kidId, p_amount: amount, p_term: term });
+export const unsaveCoins = (savingId) => rpc('qc_unsave', { p_saving_id: savingId });

@@ -882,3 +882,94 @@ begin
 exception when insufficient_privilege then
   raise warning '사진 저장소 권한을 만들지 못했어요. Supabase 대시보드 Storage → Policies 에서 확인이 필요해요.';
 end $$;
+
+-- ============================================================
+-- 🐷 저금통: 코인을 넣어두면 하루마다 이자, 만기(1주/한 달)를 채우면 보너스
+--  - 언제든 찾을 수 있어요. 만기 전이면 넣어둔 '꽉 찬 날수'만큼 이자만.
+--  - 이자율은 부모님이 설정(qc_spaces), 저금할 때의 이자율로 고정돼요.
+--  - 계산 규칙은 js/logic/savings.js 와 같아요.
+-- ============================================================
+alter table public.qc_spaces add column if not exists save_daily_bp int not null default 100 check (save_daily_bp >= 0);        -- 하루 이자 (100 = 1%)
+alter table public.qc_spaces add column if not exists save_week_bonus_bp int not null default 300 check (save_week_bonus_bp >= 0);  -- 1주 만기 보너스
+alter table public.qc_spaces add column if not exists save_month_bonus_bp int not null default 1000 check (save_month_bonus_bp >= 0); -- 한 달 만기 보너스
+
+create table if not exists public.qc_savings (
+  id            uuid primary key default gen_random_uuid(),
+  space_id      uuid not null references public.qc_spaces(id) on delete cascade,
+  kid_id        uuid not null references public.qc_kids(id) on delete cascade,
+  principal     int  not null check (principal > 0),
+  term          text not null check (term in ('week', 'month')),
+  term_days     int  not null,
+  daily_bp      int  not null,
+  bonus_bp      int  not null,
+  status        text not null default 'active' check (status in ('active', 'closed')),
+  started_at    timestamptz not null default now(),
+  closed_at     timestamptz,
+  paid_interest int,
+  paid_bonus    int,
+  created_at    timestamptz not null default now()
+);
+create index if not exists qc_savings_kid_idx on public.qc_savings(kid_id, status);
+alter table public.qc_savings enable row level security;
+drop policy if exists qc_savings_read on public.qc_savings;
+create policy qc_savings_read on public.qc_savings for select to authenticated using (public.qc_is_member(space_id));
+
+-- 저금하기
+create or replace function public.qc_save(p_kid_id uuid, p_amount int, p_term text)
+returns public.qc_savings
+language plpgsql security definer set search_path = public as $$
+declare k public.qc_kids; sp public.qc_spaces; s public.qc_savings; v_days int; v_bonus int;
+begin
+  select * into k from public.qc_kids where id = p_kid_id for update;   -- 같은 아이의 동시 사용 막기
+  if not found or not public.qc_is_member(k.space_id) then raise exception '아이를 찾을 수 없어요'; end if;
+  if p_term not in ('week', 'month') then raise exception '기간을 골라주세요'; end if;
+  if coalesce(p_amount, 0) <= 0 then raise exception '코인을 1개 이상 넣어주세요'; end if;
+  if public.qc_balance(k.id) < p_amount then raise exception '코인이 모자라요'; end if;
+  select * into sp from public.qc_spaces where id = k.space_id;
+  v_days := case p_term when 'month' then 30 else 7 end;
+  v_bonus := case p_term when 'month' then sp.save_month_bonus_bp else sp.save_week_bonus_bp end;
+  insert into public.qc_savings(space_id, kid_id, principal, term, term_days, daily_bp, bonus_bp)
+    values (k.space_id, k.id, p_amount, p_term, v_days, sp.save_daily_bp, v_bonus) returning * into s;
+  insert into public.qc_ledger(space_id, kid_id, amount, reason, ref_type, ref_id)
+    values (k.space_id, k.id, -p_amount, '🐷 저금 (' || case p_term when 'month' then '한 달' else '1주' end || ')', 'saving', s.id);
+  return s;
+end $$;
+
+-- 찾기: 원금 + 날수만큼 이자 (+ 만기면 보너스)
+create or replace function public.qc_unsave(p_saving_id uuid)
+returns public.qc_savings
+language plpgsql security definer set search_path = public as $$
+declare s public.qc_savings; v_days int; v_interest int; v_bonus int;
+begin
+  select * into s from public.qc_savings where id = p_saving_id for update;
+  if not found or not public.qc_is_member(s.space_id) then raise exception '저금을 찾을 수 없어요'; end if;
+  if s.status <> 'active' then raise exception '이미 찾은 저금이에요'; end if;
+  v_days := least(s.term_days, greatest(0, floor(extract(epoch from (now() - s.started_at)) / 86400)::int));
+  v_interest := floor(s.principal::numeric * s.daily_bp * v_days / 10000)::int;
+  v_bonus := case when v_days >= s.term_days then floor(s.principal::numeric * s.bonus_bp / 10000)::int else 0 end;
+  update public.qc_savings set status = 'closed', closed_at = now(), paid_interest = v_interest, paid_bonus = v_bonus
+    where id = s.id returning * into s;
+  insert into public.qc_ledger(space_id, kid_id, amount, reason, ref_type, ref_id)
+    values (s.space_id, s.kid_id, s.principal, '🐷 저금 찾기', 'saving', s.id);
+  if v_interest > 0 then
+    insert into public.qc_ledger(space_id, kid_id, amount, reason, ref_type, ref_id)
+      values (s.space_id, s.kid_id, v_interest, '💰 저금 이자 (' || v_days || '일)', 'interest', s.id);
+  end if;
+  if v_bonus > 0 then
+    insert into public.qc_ledger(space_id, kid_id, amount, reason, ref_type, ref_id)
+      values (s.space_id, s.kid_id, v_bonus, '🎉 만기 보너스', 'interest', s.id);
+  end if;
+  return s;
+end $$;
+
+revoke all on function public.qc_save(uuid, int, text) from public, anon;
+revoke all on function public.qc_unsave(uuid) from public, anon;
+grant execute on function public.qc_save(uuid, int, text) to authenticated;
+grant execute on function public.qc_unsave(uuid) to authenticated;
+
+do $$
+begin
+  alter table public.qc_savings replica identity full;
+  alter publication supabase_realtime add table public.qc_savings;
+exception when duplicate_object then null;
+end $$;

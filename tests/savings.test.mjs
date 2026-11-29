@@ -1,7 +1,7 @@
 // 저금통 이자 테스트: node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { savingValue, preview, ratesOf, pctLabel } from '../js/logic/savings.js';
+import { savingValue, preview, ratesOf, pctLabel, bonusLabel } from '../js/logic/savings.js';
 
 const DAY = 86400000;
 const start = Date.UTC(2026, 10, 1, 3, 0, 0);
@@ -43,4 +43,17 @@ test('미리보기·기본 이자율·퍼센트 표시', () => {
 test('적은 코인은 소수점 버림', () => {
   assert.equal(savingValue(s({ principal: 30 }), start + 3 * DAY).interest, 0); // 30×1%×3 = 0.9
   assert.equal(savingValue(s({ principal: 30 }), start + 4 * DAY).interest, 1);
+});
+
+test('보너스 코인 방식: 넣은 양과 상관없이 정해진 코인', () => {
+  const r = ratesOf({ save_bonus_mode: 'coins', save_week_bonus_coins: 30, save_month_bonus_coins: 200, save_min: 100 });
+  assert.equal(r.min, 100);
+  assert.equal(bonusLabel(r, 'week'), '+30코인');
+  assert.equal(bonusLabel(ratesOf({}), 'month'), '+10%');
+  assert.deepEqual(preview(1000, 'week', r), { days: 7, interest: 70, bonus: 30, total: 1100 });
+  assert.deepEqual(preview(1000, 'month', r), { days: 30, interest: 300, bonus: 200, total: 1500 });
+  const w = s({ principal: 1000, bonus_bp: 0, bonus_coins: 30 });
+  assert.equal(savingValue(w, start + 7 * DAY).bonus, 30);
+  assert.equal(savingValue(w, start + 6 * DAY).bonus, 0);
+  assert.equal(savingValue(w, start).atMaturity, 1000 + 70 + 30);
 });

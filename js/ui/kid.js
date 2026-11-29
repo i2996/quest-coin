@@ -12,7 +12,7 @@ import { openSheet, closeSheet, confirmDialog, toast } from './sheet.js';
 import { coinRain, confetti } from './fx.js';
 import { bellButton, pushBanner } from './notify.js';
 import { submitWith, forgetPhotoOf } from './photos.js';
-import { savingValue, ratesOf, preview, TERMS, pctLabel } from '../logic/savings.js';
+import { savingValue, ratesOf, preview, TERMS, pctLabel, bonusLabel } from '../logic/savings.js';
 
 const TABS = [
   { id: 'missions', label: '미션', ic: '🗡️' },
@@ -327,10 +327,12 @@ function savingsPane(k) {
       <div><small>저금통에 있는 코인</small><b>${fmt(principal)}</b>${growth ? `<em>+${fmt(growth)} 이자</em>` : ''}</div></div>
     <div class="piggy-rates">
       <span>📅 하루 이자 <b>${pctLabel(rates.daily_bp)}</b></span>
-      <span>🎁 1주 만기 <b>+${pctLabel(rates.week_bp)}</b></span>
-      <span>🏆 한 달 만기 <b>+${pctLabel(rates.month_bp)}</b></span>
+      <span>🎁 1주 만기 <b>${bonusLabel(rates, 'week')}</b></span>
+      <span>🏆 한 달 만기 <b>${bonusLabel(rates, 'month')}</b></span>
+      ${rates.min > 1 ? `<span>🐷 ${fmt(rates.min)}코인부터</span>` : ''}
     </div>
-    <button class="btn primary big" data-act="save-open" ${bal() > 0 ? '' : 'disabled'}>🐷 저금하기</button>
+    <button class="btn primary big" data-act="save-open" ${bal() >= Math.max(1, rates.min) ? '' : 'disabled'}>🐷 저금하기</button>
+    ${bal() < rates.min ? `<p class="hint center">${fmt(rates.min)}코인이 모이면 저금할 수 있어요</p>` : ''}
     <p class="hint center">언제든 찾을 수 있어요. 오래 둘수록 이자가 불어나요!</p>
   </section>
   ${vals.length ? `<div class="savings">${vals.map(({ s, v }) => savingCard(s, v)).join('')}</div>` : empty('🐷', '아직 저금한 게 없어요', '코인을 넣어두면 매일 이자가 붙어요')}
@@ -465,19 +467,19 @@ export const actions = {
   'save-open': () => {
     const b = bal();
     const rates = ratesOf(state.data.space);
-    const start = Math.min(b, 100);
+    const start = Math.min(b, Math.max(100, rates.min));
     openSheet({
       title: '🐷 저금하기',
       body: `<form data-form="save" class="form">
-        <label>넣을 코인 <small>(지금 ${fmt(b)}코인 있어요)</small>
+        <label>넣을 코인 <small>(지금 ${fmt(b)}코인 있어요${rates.min > 1 ? ` · ${fmt(rates.min)}코인부터` : ''})</small>
           <div class="stepper"><button type="button" data-act="step" data-d="-10">−</button>
-          <input name="amount" type="number" inputmode="numeric" min="1" max="${b}" value="${start}" required data-save>
+          <input name="amount" type="number" inputmode="numeric" min="${Math.max(1, rates.min)}" max="${b}" value="${start}" required data-save>
           <button type="button" data-act="step" data-d="10">+</button></div></label>
-        <div class="quick">${[50, 100, 300].filter((n) => n <= b).map((n) => `<button type="button" class="chip" data-act="set-coins" data-v="${n}">${n}</button>`).join('')}
+        <div class="quick">${[50, 100, 300, 500, 1000].filter((n) => n <= b && n >= rates.min).slice(0, 3).map((n) => `<button type="button" class="chip" data-act="set-coins" data-v="${n}">${n}</button>`).join('')}
           <button type="button" class="chip" data-act="set-coins" data-v="${b}">전부 (${fmt(b)})</button></div>
         <fieldset><legend>얼마나 넣어둘까요?</legend><div class="seg small">
-          <label><input type="radio" name="term" value="week" checked><span>1주 (+${pctLabel(rates.week_bp)})</span></label>
-          <label><input type="radio" name="term" value="month"><span>한 달 (+${pctLabel(rates.month_bp)})</span></label></div></fieldset>
+          <label><input type="radio" name="term" value="week" checked><span>1주 (${bonusLabel(rates, 'week')})</span></label>
+          <label><input type="radio" name="term" value="month"><span>한 달 (${bonusLabel(rates, 'month')})</span></label></div></fieldset>
         <p class="save-preview" data-preview>${savePreviewText(start, 'week')}</p>
         <button class="btn primary big">저금하기</button>
         <p class="hint center">중간에 찾아도 넣어둔 날만큼 이자는 받아요. 만기 보너스는 끝까지 둬야 받아요.</p>
@@ -584,7 +586,9 @@ export const actions = {
 function savePreviewText(amount, term) {
   const a = Math.max(0, Math.floor(Number(amount) || 0));
   if (!a) return '넣을 코인을 정해주세요';
-  const p = preview(a, term, ratesOf(state.data.space));
+  const rates = ratesOf(state.data.space);
+  if (a < rates.min) return `${fmt(rates.min)}코인부터 저금할 수 있어요`;
+  const p = preview(a, term, rates);
   return `${TERMS[term].label} 뒤에 <b>${fmt(p.total)}</b>코인이 돼요! <small>(이자 +${fmt(p.interest)} · 만기 보너스 +${fmt(p.bonus)})</small>`;
 }
 
@@ -606,6 +610,8 @@ export const forms = {
     const d = formData(f);
     const amount = Math.floor(Number(d.amount));
     if (!(amount > 0)) return toast('넣을 코인을 정해주세요', 'err');
+    const min = ratesOf(state.data.space).min;
+    if (amount < min) return toast(`${fmt(min)}코인부터 저금할 수 있어요`, 'err');
     if (amount > bal()) return toast('코인이 모자라요', 'err');
     const r = await run(() => api.saveCoins(who(), amount, d.term));
     if (r && r !== true) {

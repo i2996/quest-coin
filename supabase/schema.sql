@@ -892,6 +892,11 @@ end $$;
 alter table public.qc_spaces add column if not exists save_daily_bp int not null default 100 check (save_daily_bp >= 0);        -- 하루 이자 (100 = 1%)
 alter table public.qc_spaces add column if not exists save_week_bonus_bp int not null default 300 check (save_week_bonus_bp >= 0);  -- 1주 만기 보너스
 alter table public.qc_spaces add column if not exists save_month_bonus_bp int not null default 1000 check (save_month_bonus_bp >= 0); -- 한 달 만기 보너스
+-- 만기 보너스 방식: pct(원금의 %) / coins(정해진 코인 수). coins 일 때는 최소 저금 금액으로 '1코인 넣고 보너스' 막기
+alter table public.qc_spaces add column if not exists save_bonus_mode text not null default 'pct' check (save_bonus_mode in ('pct', 'coins'));
+alter table public.qc_spaces add column if not exists save_week_bonus_coins int not null default 30 check (save_week_bonus_coins >= 0);
+alter table public.qc_spaces add column if not exists save_month_bonus_coins int not null default 200 check (save_month_bonus_coins >= 0);
+alter table public.qc_spaces add column if not exists save_min int not null default 1 check (save_min >= 1);
 
 create table if not exists public.qc_savings (
   id            uuid primary key default gen_random_uuid(),
@@ -910,6 +915,7 @@ create table if not exists public.qc_savings (
   created_at    timestamptz not null default now()
 );
 create index if not exists qc_savings_kid_idx on public.qc_savings(kid_id, status);
+alter table public.qc_savings add column if not exists bonus_coins int;   -- 코인 방식 만기 보너스 (null 이면 bonus_bp %)
 alter table public.qc_savings enable row level security;
 drop policy if exists qc_savings_read on public.qc_savings;
 create policy qc_savings_read on public.qc_savings for select to authenticated using (public.qc_is_member(space_id));
@@ -924,12 +930,16 @@ begin
   if not found or not public.qc_is_member(k.space_id) then raise exception '아이를 찾을 수 없어요'; end if;
   if p_term not in ('week', 'month') then raise exception '기간을 골라주세요'; end if;
   if coalesce(p_amount, 0) <= 0 then raise exception '코인을 1개 이상 넣어주세요'; end if;
-  if public.qc_balance(k.id) < p_amount then raise exception '코인이 모자라요'; end if;
   select * into sp from public.qc_spaces where id = k.space_id;
+  if p_amount < sp.save_min then raise exception '%코인부터 저금할 수 있어요', sp.save_min; end if;
+  if public.qc_balance(k.id) < p_amount then raise exception '코인이 모자라요'; end if;
   v_days := case p_term when 'month' then 30 else 7 end;
   v_bonus := case p_term when 'month' then sp.save_month_bonus_bp else sp.save_week_bonus_bp end;
-  insert into public.qc_savings(space_id, kid_id, principal, term, term_days, daily_bp, bonus_bp)
-    values (k.space_id, k.id, p_amount, p_term, v_days, sp.save_daily_bp, v_bonus) returning * into s;
+  insert into public.qc_savings(space_id, kid_id, principal, term, term_days, daily_bp, bonus_bp, bonus_coins)
+    values (k.space_id, k.id, p_amount, p_term, v_days, sp.save_daily_bp,
+            case when sp.save_bonus_mode = 'coins' then 0 else v_bonus end,
+            case when sp.save_bonus_mode = 'coins' then (case p_term when 'month' then sp.save_month_bonus_coins else sp.save_week_bonus_coins end) end)
+    returning * into s;
   insert into public.qc_ledger(space_id, kid_id, amount, reason, ref_type, ref_id)
     values (k.space_id, k.id, -p_amount, '🐷 저금 (' || case p_term when 'month' then '한 달' else '1주' end || ')', 'saving', s.id);
   return s;
@@ -946,7 +956,7 @@ begin
   if s.status <> 'active' then raise exception '이미 찾은 저금이에요'; end if;
   v_days := least(s.term_days, greatest(0, floor(extract(epoch from (now() - s.started_at)) / 86400)::int));
   v_interest := floor(s.principal::numeric * s.daily_bp * v_days / 10000)::int;
-  v_bonus := case when v_days >= s.term_days then floor(s.principal::numeric * s.bonus_bp / 10000)::int else 0 end;
+  v_bonus := case when v_days >= s.term_days then coalesce(s.bonus_coins, floor(s.principal::numeric * s.bonus_bp / 10000)::int) else 0 end;
   update public.qc_savings set status = 'closed', closed_at = now(), paid_interest = v_interest, paid_bonus = v_bonus
     where id = s.id returning * into s;
   insert into public.qc_ledger(space_id, kid_id, amount, reason, ref_type, ref_id)

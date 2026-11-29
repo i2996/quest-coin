@@ -1,5 +1,6 @@
 // 체험 모드 백엔드: 이 기기(브라우저)에만 저장. Supabase 함수(schema.sql)와 같은 규칙으로 동작.
 import { todayISO, addDays } from '../logic/dates.js';
+import { ratesOf, bonusBp, TERMS, savingValue } from '../logic/savings.js';
 import { balanceOf, goalSum, goalParts, cashUsedThisMonth } from '../logic/coins.js';
 
 const KEY = 'questCoin.demo';
@@ -31,7 +32,7 @@ export async function init() {}
 
 function seed(name, password, pin, withSamples) {
   const space = { id: uid(), code: 'DEMO01', name: name || '우리 집', coin_rate: 100, auto_approve: false, created_at: now() };
-  db = { space, role: 'parent', password, pin, kids: [], missions: [], submissions: [], quests: [], claims: [], items: [], requests: [], ledger: [], goals: [] };
+  db = { space, role: 'parent', password, pin, kids: [], missions: [], submissions: [], quests: [], claims: [], items: [], requests: [], ledger: [], goals: [], savings: [] };
   if (withSamples) {
     const t = todayISO();
     const base = { space_id: space.id, created_at: now(), active: true };
@@ -83,7 +84,7 @@ export async function loadAll(spaceId) {
   const d = read();
   if (!d || d.space.id !== spaceId) return null;
   d.goals = d.goals || []; // 예전 체험 데이터
-  return structuredClone({ goals: d.goals, space: d.space, role: d.role, kids: d.kids, missions: d.missions, submissions: d.submissions, quests: d.quests, claims: d.claims, items: d.items, requests: d.requests, ledger: d.ledger });
+  return structuredClone({ savings: d.savings || [], goals: d.goals, space: d.space, role: d.role, kids: d.kids, missions: d.missions, submissions: d.submissions, quests: d.quests, claims: d.claims, items: d.items, requests: d.requests, ledger: d.ledger });
 }
 export function subscribe(_spaceId, onChange) {
   listeners.add(onChange);
@@ -393,4 +394,35 @@ export async function coupon(id, action, note = null) {
   } else fail('알 수 없는 동작');
   write();
   return r;
+}
+
+// 🐷 저금통 (schema.sql 의 qc_save / qc_unsave 와 같은 규칙)
+export async function saveCoins(kidId, amount, term) {
+  const d = S();
+  d.savings = d.savings || [];
+  find('kids', kidId) || fail('아이를 찾을 수 없어요');
+  if (!TERMS[term]) fail('기간을 골라주세요');
+  amount = Math.floor(Number(amount));
+  if (!(amount > 0)) fail('코인을 1개 이상 넣어주세요');
+  if (balanceOf(d.ledger, kidId) < amount) fail('코인이 모자라요');
+  const r = ratesOf(d.space);
+  const s = { id: uid(), space_id: d.space.id, kid_id: kidId, principal: amount, term, term_days: TERMS[term].days,
+    daily_bp: r.daily_bp, bonus_bp: bonusBp(r, term), status: 'active', started_at: now(), closed_at: null,
+    paid_interest: null, paid_bonus: null, created_at: now() };
+  d.savings.push(s);
+  addLedger(kidId, -amount, `🐷 저금 (${TERMS[term].label})`, 'saving', s.id);
+  write();
+  return s;
+}
+export async function unsaveCoins(savingId) {
+  const d = S();
+  const s = (d.savings || []).find((x) => x.id === savingId) || fail('저금을 찾을 수 없어요');
+  if (s.status !== 'active') fail('이미 찾은 저금이에요');
+  const v = savingValue(s);
+  Object.assign(s, { status: 'closed', closed_at: now(), paid_interest: v.interest, paid_bonus: v.bonus });
+  addLedger(s.kid_id, s.principal, '🐷 저금 찾기', 'saving', s.id);
+  if (v.interest > 0) addLedger(s.kid_id, v.interest, `💰 저금 이자 (${v.days}일)`, 'interest', s.id);
+  if (v.bonus > 0) addLedger(s.kid_id, v.bonus, '🎉 만기 보너스', 'interest', s.id);
+  write();
+  return s;
 }

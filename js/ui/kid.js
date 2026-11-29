@@ -12,6 +12,7 @@ import { openSheet, closeSheet, confirmDialog, toast } from './sheet.js';
 import { coinRain, confetti } from './fx.js';
 import { bellButton, pushBanner } from './notify.js';
 import { submitWith, forgetPhotoOf } from './photos.js';
+import { savingValue, ratesOf, preview, TERMS, pctLabel } from '../logic/savings.js';
 
 const TABS = [
   { id: 'missions', label: '미션', ic: '🗡️' },
@@ -300,10 +301,52 @@ function walletTab(k) {
   const sibs = sortedKids().filter((x) => x.id !== k.id);
   return `<section class="wallet-card"><small>내 코인</small><div class="big-bal"><i class="coin-ic huge"></i>${fmt(bal())}</div>
       <small>지금까지 모은 코인 ${fmt(earned)}</small>
+      ${(() => { const n = mySavings(k).filter((x) => x.status === 'active').reduce((t, x) => t + x.principal, 0); return n ? `<small class="piggy-line">🐷 저금 중 ${fmt(n)}코인</small>` : ''; })()}
       ${sibs.length ? `<button class="btn send-btn" data-act="send-open" ${bal() > 0 ? '' : 'disabled'}>💌 코인 보내기</button>` : ''}</section>
     <div class="seg"><button class="${sub === 'coupons' ? 'on' : ''}" data-act="wallet-tab" data-tab="coupons">🎟️ 쿠폰함</button>
+      <button class="${sub === 'savings' ? 'on' : ''}" data-act="wallet-tab" data-tab="savings">🐷 저금통</button>
       <button class="${sub === 'history' ? 'on' : ''}" data-act="wallet-tab" data-tab="history">📜 코인 내역</button></div>
-    ${sub === 'history' ? historyList(ledger) : couponList(reqs)}`;
+    ${sub === 'history' ? historyList(ledger) : sub === 'savings' ? savingsPane(k) : couponList(reqs)}`;
+}
+
+/* ---------------- 🐷 저금통 ---------------- */
+const mySavings = (k) => (state.data.savings || []).filter((x) => x.kid_id === k.id);
+const fmtDay = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()}`; };
+
+function savingsPane(k) {
+  const rates = ratesOf(state.data.space);
+  const list = mySavings(k);
+  const active = list.filter((x) => x.status === 'active').sort((a, b) => a.started_at.localeCompare(b.started_at));
+  const closed = list.filter((x) => x.status !== 'active').sort((a, b) => (b.closed_at || '').localeCompare(a.closed_at || ''));
+  const vals = active.map((s) => ({ s, v: savingValue(s) }));
+  const principal = active.reduce((t, s) => t + s.principal, 0);
+  const growth = vals.reduce((t, x) => t + x.v.interest + x.v.bonus, 0);
+  return `
+  <section class="piggy-card">
+    <div class="piggy-top"><span class="piggy-ic">🐷</span>
+      <div><small>저금통에 있는 코인</small><b>${fmt(principal)}</b>${growth ? `<em>+${fmt(growth)} 이자</em>` : ''}</div></div>
+    <div class="piggy-rates">
+      <span>📅 하루 이자 <b>${pctLabel(rates.daily_bp)}</b></span>
+      <span>🎁 1주 만기 <b>+${pctLabel(rates.week_bp)}</b></span>
+      <span>🏆 한 달 만기 <b>+${pctLabel(rates.month_bp)}</b></span>
+    </div>
+    <button class="btn primary big" data-act="save-open" ${bal() > 0 ? '' : 'disabled'}>🐷 저금하기</button>
+    <p class="hint center">언제든 찾을 수 있어요. 오래 둘수록 이자가 불어나요!</p>
+  </section>
+  ${vals.length ? `<div class="savings">${vals.map(({ s, v }) => savingCard(s, v)).join('')}</div>` : empty('🐷', '아직 저금한 게 없어요', '코인을 넣어두면 매일 이자가 붙어요')}
+  ${closed.length ? `<details class="later past"><summary>지난 저금 ${closed.length}개</summary><ul class="history">${closed.map((s) => `<li><span>🐷 ${TERMS[s.term]?.label || ''} 저금 ${fmt(s.principal)}</span><small>${fmtDay(new Date(s.closed_at).getTime())} 찾음</small><b class="plus">+${fmt((s.paid_interest || 0) + (s.paid_bonus || 0))}</b></li>`).join('')}</ul></details>` : ''}`;
+}
+
+function savingCard(s, v) {
+  return `<article class="saving ${v.matured ? 'matured' : ''}">
+    <div class="sv-head"><b>${TERMS[s.term]?.label || ''} 저금</b>${coin(s.principal)}</div>
+    <div class="sv-prog">${progressBar(v.pct, v.matured ? 'full' : '')}<span>${v.days}/${v.termDays}일</span></div>
+    <p class="sv-now">${v.matured
+      ? `🎉 <b>만기!</b> 지금 찾으면 <b>${fmt(v.total)}</b>코인 <small>(이자 +${fmt(v.interest)} · 보너스 +${fmt(v.bonus)})</small>`
+      : `지금 찾으면 <b>${fmt(v.total)}</b>코인 <small>(이자 +${fmt(v.interest)})</small>`}</p>
+    ${v.matured ? '' : `<p class="sv-goal">⏳ <b>${fmtDay(v.maturesAt)}</b>까지 두면 <b>${fmt(v.atMaturity)}</b>코인 <small>(D-${v.daysLeft})</small></p>`}
+    <button class="btn ${v.matured ? 'go glow' : ''} sm sv-btn" data-act="unsave" data-id="${s.id}">${v.matured ? '찾기 🎉' : '지금 찾기'}</button>
+  </article>`;
 }
 
 /** 기프티콘(shop) 상태: 예전 방식 '대기'는 '사용 요청'과 같게 봄 */
@@ -419,6 +462,43 @@ export const actions = {
         <button class="btn primary big">${fmt(it.price)}코인으로 사기</button></form>`,
     });
   },
+  'save-open': () => {
+    const b = bal();
+    const rates = ratesOf(state.data.space);
+    const start = Math.min(b, 100);
+    openSheet({
+      title: '🐷 저금하기',
+      body: `<form data-form="save" class="form">
+        <label>넣을 코인 <small>(지금 ${fmt(b)}코인 있어요)</small>
+          <div class="stepper"><button type="button" data-act="step" data-d="-10">−</button>
+          <input name="amount" type="number" inputmode="numeric" min="1" max="${b}" value="${start}" required data-save>
+          <button type="button" data-act="step" data-d="10">+</button></div></label>
+        <div class="quick">${[50, 100, 300].filter((n) => n <= b).map((n) => `<button type="button" class="chip" data-act="set-coins" data-v="${n}">${n}</button>`).join('')}
+          <button type="button" class="chip" data-act="set-coins" data-v="${b}">전부 (${fmt(b)})</button></div>
+        <fieldset><legend>얼마나 넣어둘까요?</legend><div class="seg small">
+          <label><input type="radio" name="term" value="week" checked><span>1주 (+${pctLabel(rates.week_bp)})</span></label>
+          <label><input type="radio" name="term" value="month"><span>한 달 (+${pctLabel(rates.month_bp)})</span></label></div></fieldset>
+        <p class="save-preview" data-preview>${savePreviewText(start, 'week')}</p>
+        <button class="btn primary big">저금하기</button>
+        <p class="hint center">중간에 찾아도 넣어둔 날만큼 이자는 받아요. 만기 보너스는 끝까지 둬야 받아요.</p>
+      </form>`,
+    });
+  },
+  unsave: async (el) => {
+    const s = (state.data.savings || []).find((x) => x.id === el.dataset.id);
+    if (!s) return;
+    const v = savingValue(s);
+    const msg = v.matured
+      ? `원금 ${fmt(s.principal)} + 이자 ${fmt(v.interest)} + 만기 보너스 ${fmt(v.bonus)} = ${fmt(v.total)}코인`
+      : `지금 찾으면 원금 ${fmt(s.principal)} + 이자 ${fmt(v.interest)} = ${fmt(v.total)}코인이에요.\n${fmtDay(v.maturesAt)}까지 두면 ${fmt(v.atMaturity)}코인을 받아요. (만기 보너스 포함)`;
+    const ok = await confirmDialog({ title: v.matured ? '🎉 만기 저금 찾기' : '지금 찾을까요?', message: msg, ok: v.matured ? '찾기' : '지금 찾기', cancel: v.matured ? '' : '더 둘래요' });
+    if (!ok) return;
+    if (await run(() => api.unsaveCoins(s.id))) {
+      const gain = v.interest + v.bonus;
+      if (gain > 0) coinRain(gain, v.matured ? '만기 이자 받았어요!' : '이자 받았어요!');
+      else toast('저금을 찾았어요', 'ok');
+    }
+  },
   'coupon-use': async (el) => {
     const r = state.data.requests.find((x) => x.id === el.dataset.id);
     const memo = await confirmDialog({ title: `${r?.emoji || '🎁'} ${r?.title || '쿠폰'} 쓸까요?`, message: '부모님께 사용 요청을 보내요. 부모님이 사주시면 사용 완료돼요.', ok: '사용하기', input: { placeholder: '언제·어떻게 쓰고 싶어요? (선택)' } });
@@ -489,20 +569,32 @@ export const actions = {
     if (ok) run(() => api.goalDecide(el.dataset.id, 'canceled'), '취소하고 코인을 돌려줬어요');
   },
   step: (el) => {
-    const inp = el.closest('form').querySelector('[name=coins]');
+    const inp = el.closest('form').querySelector('[name=coins],[name=amount]');
     inp.value = Math.max(1, Math.min(bal(), (Number(inp.value) || 0) + Number(el.dataset.d)));
     inp.dispatchEvent(new Event('input', { bubbles: true }));
   },
   'set-coins': (el) => {
-    const inp = el.closest('form').querySelector('[name=coins]');
+    const inp = el.closest('form').querySelector('[name=coins],[name=amount]');
     inp.value = el.dataset.v;
     inp.dispatchEvent(new Event('input', { bubbles: true }));
   },
 };
 
 /** 용돈 교환: 코인 입력하면 원화 바로 계산 */
+function savePreviewText(amount, term) {
+  const a = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!a) return '넣을 코인을 정해주세요';
+  const p = preview(a, term, ratesOf(state.data.space));
+  return `${TERMS[term].label} 뒤에 <b>${fmt(p.total)}</b>코인이 돼요! <small>(이자 +${fmt(p.interest)} · 만기 보너스 +${fmt(p.bonus)})</small>`;
+}
+
 export function onInput(e) {
   const t = e.target;
+  const sf = t.closest?.('form[data-form="save"]');
+  if (sf) {
+    const out = sf.querySelector('[data-preview]');
+    if (out) out.innerHTML = savePreviewText(sf.querySelector('[name=amount]').value, sf.querySelector('[name=term]:checked')?.value || 'week');
+  }
   if (t.name === 'coins' && t.dataset.rate) {
     const out = t.closest('form').querySelector('[data-won]');
     if (out) out.textContent = won((Number(t.value) || 0) * Number(t.dataset.rate));
@@ -510,6 +602,18 @@ export function onInput(e) {
 }
 
 export const forms = {
+  save: async (f) => {
+    const d = formData(f);
+    const amount = Math.floor(Number(d.amount));
+    if (!(amount > 0)) return toast('넣을 코인을 정해주세요', 'err');
+    if (amount > bal()) return toast('코인이 모자라요', 'err');
+    const r = await run(() => api.saveCoins(who(), amount, d.term));
+    if (r && r !== true) {
+      closeSheet();
+      set({ kidTab: 'wallet', walletTab: 'savings' });
+      toast(`🐷 ${fmt(amount)}코인을 저금했어요! ${fmtDay(savingValue(r).maturesAt)} 만기`, 'ok');
+    }
+  },
   buy: async (f) => {
     const d = formData(f);
     const r = await run(() => api.createRequest({ kidId: who(), kind: 'shop', itemId: d.id }));

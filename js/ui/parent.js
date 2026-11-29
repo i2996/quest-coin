@@ -16,6 +16,7 @@ import { openSheet, closeSheet, confirmDialog, toast } from './sheet.js';
 import { confetti } from './fx.js';
 import { pushBanner, pushSettingRow } from './notify.js';
 import { photoThumb } from './photos.js';
+import { ratesOf, pctLabel } from '../logic/savings.js';
 
 const TABS = [
   { id: 'check', label: '확인', ic: '✅' },
@@ -193,7 +194,7 @@ function familyTab() {
   return `
   <section class="p-sec"><h2>아이들 <button class="btn sm primary" data-act="new-kid">+ 추가</button></h2>
     ${kids.length ? `<ul class="p-list">${kids.map((k) => `<li class="p-row">${avatar(k)}
-        <div class="grow tap" data-act="edit-kid" data-id="${k.id}"><b>${esc(k.name)}</b><small>${hasLimitColumn() === false ? '⚠️ 용돈 한도: DB 업데이트 필요' : k.cash_limit == null ? '용돈 한도 없음' : `이번 달 용돈 ${won(cashUsedThisMonth(state.data.requests, k.id))} / ${won(k.cash_limit)}`} · 눌러서 수정</small></div>
+        <div class="grow tap" data-act="edit-kid" data-id="${k.id}"><b>${esc(k.name)}</b><small>${hasLimitColumn() === false ? '⚠️ 용돈 한도: DB 업데이트 필요' : k.cash_limit == null ? '용돈 한도 없음' : `이번 달 용돈 ${won(cashUsedThisMonth(state.data.requests, k.id))} / ${won(k.cash_limit)}`}${(() => { const n = (state.data.savings || []).filter((x) => x.kid_id === k.id && x.status === 'active').reduce((t, x) => t + x.principal, 0); return n ? ` · 🐷 저금 ${fmt(n)}` : ''; })()} · 눌러서 수정</small></div>
         ${coin(balanceOf(state.data.ledger, k.id), 'sm')}
         <button class="btn sm" data-act="adjust" data-id="${k.id}">± 코인</button></li>`).join('')}</ul>` : empty('🧒', '아이를 추가해주세요')}</section>
   <section class="p-sec"><h2>설정</h2>
@@ -346,6 +347,9 @@ function itemSheet(i = null) {
     </form>`,
   });
 }
+
+/** DB 에 저금 이자 칸이 있나 (SQL 실행 전이면 설정 화면에서 숨김) */
+const hasSavingColumns = () => mode === 'demo' || 'save_daily_bp' in (state.data.space || {});
 
 /** DB 에 용돈 한도 칸이 있나: true / false / null(아이가 없어서 아직 모름) */
 function hasLimitColumn() {
@@ -524,6 +528,13 @@ export const actions = {
         <label>1코인 = 몇 원? <small>(용돈 교환 비율)</small><input name="coin_rate" type="number" inputmode="numeric" min="1" value="${sp.coin_rate}" required></label>
         <label class="switch"><input type="checkbox" name="auto_approve" ${sp.auto_approve ? 'checked' : ''}><span>부모 확인 없이 바로 적립</span></label>
         <p class="hint">끄면 아이가 '다 했어요'를 누른 뒤 부모님이 승인해야 코인이 들어가요.</p>
+        ${hasSavingColumns() ? (() => { const r = ratesOf(sp); return `<fieldset><legend>🐷 저금 이자 <small>(바꾸면 새로 넣는 저금부터 적용)</small></legend>
+          <div class="row3">
+            <label>하루 이자 %<input name="save_daily" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${r.daily_bp / 100}"></label>
+            <label>1주 만기 +%<input name="save_week" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="${r.week_bp / 100}"></label>
+            <label>한 달 만기 +%<input name="save_month" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="${r.month_bp / 100}"></label>
+          </div>
+          <p class="hint">예) 100코인을 1주 넣으면 이자 ${Math.floor(r.daily_bp * 7 / 100)} + 보너스 ${Math.floor(r.week_bp / 100)} = ${100 + Math.floor(r.daily_bp * 7 / 100) + Math.floor(r.week_bp / 100)}코인 (지금 이자율 ${pctLabel(r.daily_bp)})</p></fieldset>`; })() : ''}
         <button class="btn primary big">저장</button></form>`,
     });
   },
@@ -666,6 +677,10 @@ export const forms = {
   settings: async (f) => {
     const d = formData(f);
     const patch = { name: d.name.trim(), coin_rate: Math.max(1, num(d.coin_rate, 100)), auto_approve: !!d.auto_approve };
+    if (hasSavingColumns() && d.save_daily != null) {
+      const bp = (v) => Math.max(0, Math.round(Number(v || 0) * 100)); // % → 0.01% 단위
+      Object.assign(patch, { save_daily_bp: bp(d.save_daily), save_week_bonus_bp: bp(d.save_week), save_month_bonus_bp: bp(d.save_month) });
+    }
     if (await run(() => api.updateSpace(spaceId(), patch), '저장했어요')) closeSheet();
   },
 };

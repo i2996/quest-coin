@@ -65,7 +65,8 @@ function celebrateGain(w) {
   if (last != null && now > last) {
     // 환불(쿠폰 환불·요청 취소)로 돌려받은 건 '획득'이 아니라서 축하하지 않음
     const latest = state.data.ledger.filter((l) => l.kid_id === w).reduce((a, b) => (!a || b.created_at > a.created_at ? b : a), null);
-    if (latest?.ref_type !== 'refund') coinRain(now - last, '코인 획득!');
+    // 저금 찾기(원금·이자)는 저금통 화면에서 따로 축하함
+    if (!['refund', 'saving', 'interest'].includes(latest?.ref_type)) coinRain(now - last, '코인 획득!');
   }
   if (last !== now) prefs.setLastBalance(w, now);
 }
@@ -88,6 +89,7 @@ document.addEventListener('submit', (e) => {
   if (fn) Promise.resolve(fn(f)).catch((err) => toast(err.message || '문제가 생겼어요', 'err'));
 });
 document.addEventListener('input', kid.onInput);
+document.addEventListener('change', kid.onInput);
 document.addEventListener('keydown', (e) => e.key === 'Escape' && closeSheet());
 
 // 남은 시간 표시: 1초마다 갱신, 마감되면 다시 그리기

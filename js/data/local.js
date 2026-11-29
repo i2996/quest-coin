@@ -1,6 +1,6 @@
 // 체험 모드 백엔드: 이 기기(브라우저)에만 저장. Supabase 함수(schema.sql)와 같은 규칙으로 동작.
 import { todayISO, addDays } from '../logic/dates.js';
-import { ratesOf, bonusBp, TERMS, savingValue } from '../logic/savings.js';
+import { ratesOf, bonusBp, bonusCoins, TERMS, savingValue } from '../logic/savings.js';
 import { balanceOf, goalSum, goalParts, cashUsedThisMonth } from '../logic/coins.js';
 
 const KEY = 'questCoin.demo';
@@ -404,10 +404,11 @@ export async function saveCoins(kidId, amount, term) {
   if (!TERMS[term]) fail('기간을 골라주세요');
   amount = Math.floor(Number(amount));
   if (!(amount > 0)) fail('코인을 1개 이상 넣어주세요');
-  if (balanceOf(d.ledger, kidId) < amount) fail('코인이 모자라요');
   const r = ratesOf(d.space);
+  if (amount < r.min) fail(`${r.min}코인부터 저금할 수 있어요`);
+  if (balanceOf(d.ledger, kidId) < amount) fail('코인이 모자라요');
   const s = { id: uid(), space_id: d.space.id, kid_id: kidId, principal: amount, term, term_days: TERMS[term].days,
-    daily_bp: r.daily_bp, bonus_bp: bonusBp(r, term), status: 'active', started_at: now(), closed_at: null,
+    daily_bp: r.daily_bp, bonus_bp: r.mode === 'coins' ? 0 : bonusBp(r, term), bonus_coins: r.mode === 'coins' ? bonusCoins(r, term) : null, status: 'active', started_at: now(), closed_at: null,
     paid_interest: null, paid_bonus: null, created_at: now() };
   d.savings.push(s);
   addLedger(kidId, -amount, `🐷 저금 (${TERMS[term].label})`, 'saving', s.id);

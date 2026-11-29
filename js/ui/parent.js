@@ -350,6 +350,7 @@ function itemSheet(i = null) {
 
 /** DB 에 저금 이자 칸이 있나 (SQL 실행 전이면 설정 화면에서 숨김) */
 const hasSavingColumns = () => mode === 'demo' || 'save_daily_bp' in (state.data.space || {});
+const hasBonusCoins = () => mode === 'demo' || 'save_bonus_mode' in (state.data.space || {});
 
 /** DB 에 용돈 한도 칸이 있나: true / false / null(아이가 없어서 아직 모름) */
 function hasLimitColumn() {
@@ -528,14 +529,31 @@ export const actions = {
         <label>1코인 = 몇 원? <small>(용돈 교환 비율)</small><input name="coin_rate" type="number" inputmode="numeric" min="1" value="${sp.coin_rate}" required></label>
         <label class="switch"><input type="checkbox" name="auto_approve" ${sp.auto_approve ? 'checked' : ''}><span>부모 확인 없이 바로 적립</span></label>
         <p class="hint">끄면 아이가 '다 했어요'를 누른 뒤 부모님이 승인해야 코인이 들어가요.</p>
-        ${hasSavingColumns() ? (() => { const r = ratesOf(sp); return `<fieldset><legend>🐷 저금 이자 <small>(바꾸면 새로 넣는 저금부터 적용)</small></legend>
-          <div class="row3">
-            <label>하루 이자 %<input name="save_daily" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${r.daily_bp / 100}"></label>
+        ${hasSavingColumns() ? (() => { const r = ratesOf(sp); const coinsOk = hasBonusCoins(); return `<fieldset><legend>🐷 저금 이자 <small>(바꾸면 새로 넣는 저금부터 적용)</small></legend>
+          <label>하루 이자 %<input name="save_daily" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${r.daily_bp / 100}"></label>
+          ${coinsOk ? `<div class="seg small"><label><input type="radio" name="save_mode" value="coins" ${r.mode === 'coins' ? 'checked' : ''}><span>만기 보너스: 코인</span></label>
+            <label><input type="radio" name="save_mode" value="pct" ${r.mode !== 'coins' ? 'checked' : ''}><span>만기 보너스: %</span></label></div>` : ''}
+          <div class="row2" data-mode="coins">
+            <label>1주 만기 +코인<input name="save_week_coins" type="number" inputmode="numeric" min="0" step="1" value="${r.week_coins}"></label>
+            <label>한 달 만기 +코인<input name="save_month_coins" type="number" inputmode="numeric" min="0" step="1" value="${r.month_coins}"></label>
+          </div>
+          <div class="row2" data-mode="pct">
             <label>1주 만기 +%<input name="save_week" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="${r.week_bp / 100}"></label>
             <label>한 달 만기 +%<input name="save_month" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="${r.month_bp / 100}"></label>
           </div>
-          <p class="hint">예) 100코인을 1주 넣으면 이자 ${Math.floor(r.daily_bp * 7 / 100)} + 보너스 ${Math.floor(r.week_bp / 100)} = ${100 + Math.floor(r.daily_bp * 7 / 100) + Math.floor(r.week_bp / 100)}코인 (지금 이자율 ${pctLabel(r.daily_bp)})</p></fieldset>`; })() : ''}
+          ${coinsOk ? `<label>최소 저금 (코인)<input name="save_min" type="number" inputmode="numeric" min="1" step="1" value="${r.min}"></label>
+          <p class="hint" data-mode="coins">코인 방식은 넣은 양과 상관없이 보너스가 같아서, 최소 저금으로 '조금만 넣고 보너스 받기'를 막아요.</p>` : ''}
+          <p class="hint">한 달 보너스가 1주 보너스 × 4 보다 커야 길게 넣을수록 이득이에요.</p></fieldset>`; })() : ''}
         <button class="btn primary big">저장</button></form>`,
+      onMount: (root) => {
+        const f = root.querySelector('form');
+        const upd = () => {
+          const m = f.querySelector('[name=save_mode]:checked')?.value || 'pct';
+          f.querySelectorAll('[data-mode]').forEach((el) => (el.hidden = el.dataset.mode !== m));
+        };
+        f.addEventListener('change', upd);
+        upd();
+      },
     });
   },
   'share-code': async () => {
@@ -680,6 +698,13 @@ export const forms = {
     if (hasSavingColumns() && d.save_daily != null) {
       const bp = (v) => Math.max(0, Math.round(Number(v || 0) * 100)); // % → 0.01% 단위
       Object.assign(patch, { save_daily_bp: bp(d.save_daily), save_week_bonus_bp: bp(d.save_week), save_month_bonus_bp: bp(d.save_month) });
+      if (hasBonusCoins()) {
+        const n = (v, min) => Math.max(min, Math.floor(Number(v) || 0));
+        Object.assign(patch, {
+          save_bonus_mode: d.save_mode === 'coins' ? 'coins' : 'pct',
+          save_week_bonus_coins: n(d.save_week_coins, 0), save_month_bonus_coins: n(d.save_month_coins, 0), save_min: n(d.save_min, 1),
+        });
+      }
     }
     if (await run(() => api.updateSpace(spaceId(), patch), '저장했어요')) closeSheet();
   },
